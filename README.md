@@ -35,7 +35,7 @@ Plaid, point `PLAID_BASE_URL` at a local stub.
 | --- | --- | --- |
 | `PORT` | `5000` | Server listen port. Binds `0.0.0.0`, not just loopback. |
 | `BUDGET_BACKEND_URL` | `http://localhost:5000` | Where the TUI looks for the server. Keep in sync with `PORT`. |
-| `PLAID_WEBHOOK_URL` | set by `devenv.nix` | Public HTTPS URL Plaid posts to. Without it, only the polling fallback works. |
+| `PLAID_WEBHOOK_URL` | unset | Optional public HTTPS URL Plaid posts to. Set it for webhook delivery; without it, the polling fallback works. |
 | `PLAID_WEBHOOK_VERIFY` | on | Set to `false` to accept webhooks without checking their signature. Warns at startup. |
 | `PLAID_ENV` | `sandbox` | Selects the Plaid host. |
 | `PLAID_BASE_URL` | unset | Overrides the Plaid host entirely. For pointing at a local stub. |
@@ -56,8 +56,9 @@ directory** — launching from elsewhere silently creates a new empty one.
 ## What works today
 
 - **Bank authentication.** `POST /api/plaid/start-auth` → hosted Link in a
-  browser → access token stored. Completion arrives either by webhook or, after
-  30s, by polling Plaid. See `WEBHOOKS.md`.
+  browser → access token stored. Link requests both the `transactions` and
+  `investments` products. Completion arrives either by webhook or, after 30s,
+  by polling Plaid. See `WEBHOOKS.md`.
 - **Telling the front-end it is authenticated.** Whichever path completes the
   exchange broadcasts the outcome, carrying the link token so a client can tell
   its own session apart from someone else's. Clients listen on
@@ -65,19 +66,27 @@ directory** — launching from elsewhere silently creates a new empty one.
   of the current connection) or `GET /api/plaid/ws`; `GET
   /api/plaid/wait-auth?link_token=…` remains as a long poll. The TUI waits on
   the stream and the long poll at once, so losing either one does not strand it.
-- **Reading connected accounts.** `GET /api/plaid/accounts` and `GET
-  /api/plaid/transactions?start_date=…&end_date=…` use the stored access token,
-  so a front-end never handles one.
+- **Reading linked data.** Account and bank-transaction routes aggregate all
+  active linked items. Investment holdings and investment transactions are
+  available at `/api/plaid/investments/holdings` and
+  `/api/plaid/investments/transactions`.
+- **Daily history.** Account and investment-holdings snapshots are saved once
+  per UTC day (including on first connection) and exposed at
+  `GET /api/portfolio/snapshots`. The stored access token stays on the backend.
 - **Verified webhooks.** Plaid's ES256 signature is checked against the raw
   request body, on by default. See `WEBHOOKS.md`.
 
 ## What does not
 
-- **Nothing is persisted but tokens.** No transaction storage, no sync cursor,
-  no categorisation, no budgeting.
-- **No automatic updates.** `TRANSACTIONS` webhooks are ignored.
-- **One institution only.** Institutions are not modelled at all; no route
-  lists linked items, and `/api/plaid/status` reports a single connection.
+- Transactions are fetched live and are not persisted; `TRANSACTIONS`
+  webhooks are ignored.
+- There is no asset-class classification, allocation/performance API, or
+  dashboard yet. Snapshots provide the historical data foundation, starting
+  from the first successful daily sync; they do not backfill prior history.
+- The app is single-owner and has no user authentication or item-management
+  UI. `/api/plaid/status` reports the latest connection.
+- Plaid access tokens are stored unencrypted in SQLite. Crypto wallets are not
+  integrated here.
 
 Further reading: `WEBHOOKS.md` (auth flow and webhook handling), `TESTING.md`
 (manual endpoint exercises), `AGENTS.md` (code style and conventions).

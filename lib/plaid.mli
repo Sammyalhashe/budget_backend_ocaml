@@ -23,6 +23,11 @@ val exchange_public_token :
 val get_transactions :
   string -> string -> string -> Yojson.Safe.t Lwt.t
 
+val get_investment_holdings : string -> Yojson.Safe.t Lwt.t
+
+val get_investment_transactions :
+  string -> string -> string -> Yojson.Safe.t Lwt.t
+
 (** Link session results, used by the polling fallback to recover a public
     token when no webhook arrives. *)
 val get_link_token_results : string -> Yojson.Safe.t Lwt.t
