@@ -19,6 +19,8 @@
     pkgs.sqlite
     pkgs.jq
     pkgs.ssh-to-age
+    pkgs.nodejs_24
+    pkgs.git
   ];
 
   languages.ocaml.enable = true;

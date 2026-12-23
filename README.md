@@ -29,6 +29,12 @@ None of them needs a server or credentials. Everything else is verified by
 running the server and exercising endpoints; see `TESTING.md`. To test against a fake
 Plaid, point `PLAID_BASE_URL` at a local stub.
 
+`node test/run_plaid_mock.mjs` runs a focused, credential-free client integration
+test against a pinned community Plaid-shaped API mock. It requires the devenv
+shell, Node.js 24+, and network access to GitHub and npm. The mock covers Link
+token creation, token exchange, accounts, and bank transactions, but not
+investment endpoints or webhooks; see `TESTING.md`.
+
 ### Environment variables
 
 | Variable | Default | Purpose |

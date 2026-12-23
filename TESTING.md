@@ -92,6 +92,23 @@ Investment data may be unavailable for an item linked before the `investments`
 product was enabled. Snapshot records expose `investment_error` for that item;
 connect an item through a new Link session that requests investments.
 
+### Local Plaid API mock
+For a credential-free check of the Plaid client’s Link-token creation, public
+token exchange, account, and bank-transaction calls, run this from the
+development shell:
+
+```bash
+node test/run_plaid_mock.mjs
+```
+
+The script checks out a pinned revision of the community mock from GitHub,
+builds it in a temporary directory, runs it in-process with deterministic seed
+data, runs the focused OCaml integration test, and removes the temporary files.
+Node.js 24+ and network access to GitHub and npm are required.
+This mock does not implement Plaid hosted Link, investment endpoints, or
+webhooks; those still require Plaid Sandbox/Development or a more complete
+test double.
+
 ### Real-time events (WebSockets)
 Listen for real-time notifications (like webhook events) via WebSocket.
 
