@@ -68,7 +68,7 @@ let create_link_token ?(hosted_link = false) ?webhook () =
     ("client_name", `String "Budget Backend");
     ("language", `String "en");
     ("country_codes", `List [`String "US"]);
-    ("products", `List [`String "transactions"]);
+    ("products", `List [`String "transactions"; `String "investments"]);
     ("user", `Assoc [("client_user_id", `String "user-1")]);
   ] in
   let fields_with_webhook =
@@ -104,6 +104,16 @@ let exchange_public_token public_token =
 
 let get_transactions access_token start_date end_date =
   post_json "/transactions/get"
+    [ ("access_token", `String access_token)
+    ; ("start_date", `String start_date)
+    ; ("end_date", `String end_date)
+    ]
+
+let get_investment_holdings access_token =
+  post_json "/investments/holdings/get" [ ("access_token", `String access_token) ]
+
+let get_investment_transactions access_token start_date end_date =
+  post_json "/investments/transactions/get"
     [ ("access_token", `String access_token)
     ; ("start_date", `String start_date)
     ; ("end_date", `String end_date)

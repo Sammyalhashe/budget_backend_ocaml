@@ -52,6 +52,10 @@ let exchange ~link_token ~public_tokens =
             Lwt.return (item_id, access_token))
           public_tokens
         >>= fun saved ->
+        List.iter
+          (fun (item_id, access_token) ->
+            Portfolio.capture_in_background ~item_id ~access_token)
+          saved;
         match saved with
         | (item_id, access_token) :: _ ->
           Db.mark_exchange_done link_token >>= fun () ->

@@ -76,6 +76,39 @@ http get http://localhost:5000/api/plaid/transactions
 http get "http://localhost:5000/api/plaid/transactions?start_date=2024-01-01&end_date=2024-03-31"
 ```
 
+### Fetch investment data and snapshots
+New Link sessions request Plaid's `investments` product in addition to
+`transactions`. Investment holdings and transactions are read live; daily
+account/holdings snapshots are stored in SQLite and start accumulating after
+the first sync.
+
+```nushell
+http get http://localhost:5000/api/plaid/investments/holdings
+http get http://localhost:5000/api/plaid/investments/transactions
+http get http://localhost:5000/api/portfolio/snapshots
+```
+
+Investment data may be unavailable for an item linked before the `investments`
+product was enabled. Snapshot records expose `investment_error` for that item;
+connect an item through a new Link session that requests investments.
+
+### Local Plaid API mock
+For a credential-free check of the Plaid client’s Link-token creation, public
+token exchange, account, and bank-transaction calls, run this from the
+development shell:
+
+```bash
+node test/run_plaid_mock.mjs
+```
+
+The script checks out a pinned revision of the community mock from GitHub,
+builds it in a temporary directory, runs it in-process with deterministic seed
+data, runs the focused OCaml integration test, and removes the temporary files.
+Node.js 24+ and network access to GitHub and npm are required.
+This mock does not implement Plaid hosted Link, investment endpoints, or
+webhooks; those still require Plaid Sandbox/Development or a more complete
+test double.
+
 ### Real-time events (WebSockets)
 Listen for real-time notifications (like webhook events) via WebSocket.
 
@@ -112,8 +145,9 @@ TUI. The short version is [CHECKLIST.md](CHECKLIST.md).
 
 ### 7.1 Where does `webhook.salh.xyz` actually point?
 
-`PLAID_WEBHOOK_URL` defaults to `https://webhook.salh.xyz/plaid`
-(`devenv.nix`, `nixos-module.nix`). The tunnel publishes that hostname with
+`PLAID_WEBHOOK_URL` is optional and has no repository-specific default. For
+home testing, set it to `https://webhook.salh.xyz/plaid` (or another public
+HTTPS webhook URL). The tunnel publishes that hostname with
 path regex `^/plaid/?$` and forwards unmodified to `POST /plaid` — only that
 one path is public (see the comment above the route in `src/main.ml` and
 [WEBHOOKS.md](./WEBHOOKS.md)).
@@ -167,8 +201,10 @@ before you start the server.
    ```
 
    Look for `Secrets decrypted via ~/.ssh/id_ed25519`. This exports
-   `PLAID_CLIENT_ID`, `PLAID_SECRET`, `PLAID_ENV=sandbox`, and
-   `PLAID_WEBHOOK_URL` (the default from 7.1, unless overridden per 7.2C).
+   `PLAID_CLIENT_ID`, `PLAID_SECRET`, and `PLAID_ENV=sandbox`. Set
+   `PLAID_WEBHOOK_URL` to the public endpoint you want Plaid to call; for
+   example, use `https://webhook.salh.xyz/plaid` when testing through the
+   home tunnel, or the temporary URL from 7.2C.
    Leave `PLAID_WEBHOOK_VERIFY` unset (verification on) unless you're doing
    the no-tunnel trick in [WEBHOOKS.md](./WEBHOOKS.md). Only touch `PORT` /
    `BUDGET_BACKEND_URL` if 5000 is taken, and keep both in sync.
@@ -176,7 +212,8 @@ before you start the server.
 2. **Start the server** (terminal 1):
 
    ```bash
-   devenv shell -- dune exec src/main.exe
+   PLAID_WEBHOOK_URL=https://webhook.salh.xyz/plaid \
+     devenv shell -- dune exec src/main.exe
    ```
 
 3. **Verify the tunnel reaches it**, before touching the TUI:

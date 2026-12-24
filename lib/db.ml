@@ -34,6 +34,16 @@ let init () =
        created_at TEXT,
        updated_at TEXT
      )" in
+  let snapshots = Caqti_type.(unit ->. unit)
+    "CREATE TABLE IF NOT EXISTS portfolio_snapshots (
+       snapshot_date TEXT NOT NULL,
+       item_id TEXT NOT NULL,
+       accounts_json TEXT NOT NULL,
+       holdings_json TEXT NOT NULL,
+       investment_error TEXT,
+       created_at TEXT DEFAULT (datetime('now')),
+       PRIMARY KEY (snapshot_date, item_id)
+     )" in
   let migrate = Caqti_type.(unit ->. unit)
     "ALTER TABLE link_sessions ADD COLUMN exchange_status TEXT" in
   Caqti_lwt_unix.Pool.use (fun (module Conn : Caqti_lwt.CONNECTION) ->
@@ -41,7 +51,8 @@ let init () =
     | Ok () ->
       Conn.exec query2 () >>= (function
       | Ok () ->
-        Conn.exec migrate () >>= fun _ -> Lwt.return (Ok ())
+        Conn.exec migrate () >>= fun _ ->
+        Conn.exec snapshots ()
       | Error _ as e -> Lwt.return e)
     | Error _ as e -> Lwt.return e
   ) pool >>= unwrap
@@ -73,6 +84,15 @@ let delete_errored_tokens () =
 let get_tokens () =
   let query = Caqti_type.(unit ->* (t3 string string (option string)))
     "SELECT item_id, access_token, session_id FROM plaid_tokens" in
+  Caqti_lwt_unix.Pool.use (fun (module Conn : Caqti_lwt.CONNECTION) ->
+    Conn.collect_list query ()
+  ) pool >>= unwrap
+
+let get_active_tokens () =
+  let query = Caqti_type.(unit ->* t2 string string)
+    "SELECT item_id, access_token FROM plaid_tokens
+     WHERE access_token != '' AND status = 'active'
+     ORDER BY created_at ASC" in
   Caqti_lwt_unix.Pool.use (fun (module Conn : Caqti_lwt.CONNECTION) ->
     Conn.collect_list query ()
   ) pool >>= unwrap
@@ -196,3 +216,37 @@ let get_current_status () =
     | Some (link_token, _, updated_at) ->
       Lwt.return (Pending { link_token; updated_at })
     | None -> Lwt.return Disconnected
+
+let save_portfolio_snapshot ~snapshot_date ~item_id ~accounts_json
+      ~holdings_json ~investment_error =
+  let query =
+    Caqti_type.(t5 string string string string (option string) ->. unit)
+      "INSERT OR REPLACE INTO portfolio_snapshots
+       (snapshot_date, item_id, accounts_json, holdings_json, investment_error,
+        created_at)
+       VALUES (?, ?, ?, ?, ?, datetime('now'))" in
+  Caqti_lwt_unix.Pool.use (fun (module Conn : Caqti_lwt.CONNECTION) ->
+    Conn.exec query
+      (snapshot_date, item_id, accounts_json, holdings_json, investment_error)
+  ) pool >>= unwrap
+
+let has_portfolio_snapshot ~snapshot_date ~item_id =
+  let query =
+    Caqti_type.(t2 string string ->! int)
+      "SELECT COUNT(*) FROM portfolio_snapshots
+       WHERE snapshot_date = ? AND item_id = ?" in
+  Caqti_lwt_unix.Pool.use (fun (module Conn : Caqti_lwt.CONNECTION) ->
+    Conn.find query (snapshot_date, item_id)
+  ) pool >>= fun result ->
+  unwrap result >|= fun count -> count > 0
+
+let get_portfolio_snapshots () =
+  let query =
+    Caqti_type.(unit ->* t5 string string string string (option string))
+      "SELECT snapshot_date, item_id, accounts_json, holdings_json,
+              investment_error
+       FROM portfolio_snapshots
+       ORDER BY snapshot_date ASC, item_id ASC" in
+  Caqti_lwt_unix.Pool.use (fun (module Conn : Caqti_lwt.CONNECTION) ->
+    Conn.collect_list query ()
+  ) pool >>= unwrap

@@ -84,7 +84,30 @@ let () =
         (fun exn ->
           check "two items in one session are both readable" ~expected:"2"
             ~actual:("raised " ^ Printexc.to_string exn);
-          Lwt.return_unit) );
+          Lwt.return_unit)
+      >>= fun () ->
+      Db.save_portfolio_snapshot ~snapshot_date:"2026-01-01"
+        ~item_id:"item-1" ~accounts_json:"{\"accounts\":[]}"
+        ~holdings_json:"{\"holdings\":[]}" ~investment_error:None
+      >>= fun () ->
+      Db.has_portfolio_snapshot ~snapshot_date:"2026-01-01" ~item_id:"item-1"
+      >>= fun present ->
+      check_bool "saved portfolio snapshot is discoverable" ~expected:true
+        ~actual:present;
+      Db.save_portfolio_snapshot ~snapshot_date:"2026-01-01"
+        ~item_id:"item-1" ~accounts_json:"{\"accounts\":[1]}"
+        ~holdings_json:"null" ~investment_error:(Some "PRODUCT_NOT_READY")
+      >>= fun () ->
+      Db.get_portfolio_snapshots () >|= fun snapshots ->
+      check "same-day snapshot is replaced rather than duplicated"
+        ~expected:"1" ~actual:(string_of_int (List.length snapshots));
+      check "snapshot refresh retains an investment error"
+        ~expected:"PRODUCT_NOT_READY"
+        ~actual:
+          (match snapshots with
+           | [(_, _, accounts, _, Some error)] ->
+             if accounts = "{\"accounts\":[1]}" then error else "old snapshot"
+           | _ -> "missing snapshot") );
   if !failures > 0 then (
     Printf.printf "\n%d check(s) failed\n" !failures;
     exit 1)

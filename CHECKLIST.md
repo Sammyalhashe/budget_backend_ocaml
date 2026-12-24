@@ -8,7 +8,7 @@ Details and troubleshooting: [TESTING.md §7](TESTING.md).
       (or skip it: `cloudflared tunnel --url http://localhost:5000` and set
       `PLAID_WEBHOOK_URL=https://<random>.trycloudflare.com/plaid`)
 - [ ] Fresh start (optional): `rm budget.db`
-- [ ] Server: `devenv shell -- dune exec src/main.exe`
+- [ ] Server: `PLAID_WEBHOOK_URL=https://webhook.salh.xyz/plaid devenv shell -- dune exec src/main.exe`
 - [ ] Tunnel check: `curl -i -X POST https://webhook.salh.xyz/plaid` →
       `400 rejected: no Plaid-Verification header`
 - [ ] Watch events: `curl -N http://localhost:5000/api/plaid/events`

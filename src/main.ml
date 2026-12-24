@@ -67,6 +67,38 @@ let sse_heartbeat_seconds = 15.0
 (* Matches the wait-auth timeout, past which no session is still pending. *)
 let sse_lifetime_seconds = 300.0
 
+let merge_array_field field responses =
+  let open Yojson.Safe.Util in
+  let values =
+    List.concat_map (fun json -> json |> member field |> to_list) responses
+  in
+  `Assoc [ (field, `List values) ]
+
+let merge_holdings responses =
+  let open Yojson.Safe.Util in
+  let fields = [ "accounts"; "holdings"; "securities" ] in
+  `Assoc
+    (List.map
+       (fun field ->
+         ( field
+         , `List
+             (List.concat_map
+                (fun json -> json |> member field |> to_list)
+                responses) ))
+       fields)
+
+let fetch_for_active_items fetch =
+  Db.get_active_tokens () >>= function
+  | [] -> Lwt.return_none
+  | items ->
+    Lwt_list.map_p (fun (_, access_token) -> fetch access_token) items
+    >|= fun responses -> Some responses
+
+let query_date req name default =
+  match Dream.query req name with
+  | Some value when value <> "" -> value
+  | _ -> default
+
 (* The comment frame keeps intermediaries from timing an idle connection out.
    It does not detect a peer that hung up: Dream's writes keep succeeding
    after a disconnect, so every stream ends at [sse_lifetime_seconds] instead,
@@ -140,6 +172,7 @@ let plaid_webhook_handler req =
 
 let () =
   let _ = Lwt_main.run (Db.init ()) in
+  Portfolio.start_daily_sync ();
   Dream.run ~interface:"0.0.0.0" ~port
   @@ Dream.logger
   @@ Dream.router
@@ -162,6 +195,7 @@ let () =
            >>= fun (_, item_id, access_token) ->
            Db.save_token item_id access_token (Some session_id)
            >>= fun () ->
+           Portfolio.capture_in_background ~item_id ~access_token;
            (* Plaid's reply carries the access token, which stays here. *)
            Dream.json
              (Yojson.Safe.to_string (`Assoc [ ("item_id", `String item_id) ])))
@@ -216,32 +250,58 @@ let () =
            Db.get_current_status () >>= fun status ->
            Dream.json (Yojson.Safe.to_string (status_json status)))
        ; Dream.get "/api/plaid/accounts" (fun _req ->
-           Db.get_current_status () >>= function
-           | Db.Connected { access_token; _ } ->
-             Lwt.catch
-               (fun () ->
-                 Plaid.get_accounts access_token >>= fun json ->
-                 Dream.json (Yojson.Safe.to_string json))
-               (plaid_error_response "get_accounts")
-           | _ -> Dream.respond ~status:`Not_Found "Not connected")
+           Lwt.catch
+             (fun () ->
+               fetch_for_active_items Plaid.get_accounts >>= function
+               | None -> Dream.respond ~status:`Not_Found "Not connected"
+               | Some responses ->
+                 Dream.json
+                   (Yojson.Safe.to_string
+                      (merge_array_field "accounts" responses)))
+             (plaid_error_response "get_accounts"))
          (* The POST form takes an access token; this one uses the connection
             the backend already holds, which is all a front-end has. *)
        ; Dream.get "/api/plaid/transactions" (fun req ->
-           let date name default =
-             match Dream.query req name with
-             | Some value when value <> "" -> value
-             | _ -> default
-           in
-           let start_date = date "start_date" (get_iso_date 30) in
-           let end_date = date "end_date" (get_iso_date 0) in
-           Db.get_current_status () >>= function
-           | Db.Connected { access_token; _ } ->
-             Lwt.catch
-               (fun () ->
-                 Plaid.get_transactions access_token start_date end_date
-                 >>= fun json -> Dream.json (Yojson.Safe.to_string json))
-               (plaid_error_response "transactions")
-           | _ -> Dream.respond ~status:`Not_Found "Not connected")
+           let start_date = query_date req "start_date" (get_iso_date 30) in
+           let end_date = query_date req "end_date" (get_iso_date 0) in
+           Lwt.catch
+             (fun () ->
+               fetch_for_active_items (fun access_token ->
+                 Plaid.get_transactions access_token start_date end_date)
+               >>= function
+               | None -> Dream.respond ~status:`Not_Found "Not connected"
+               | Some responses ->
+                 Dream.json
+                   (Yojson.Safe.to_string
+                      (merge_array_field "transactions" responses)))
+             (plaid_error_response "transactions"))
+       ; Dream.get "/api/plaid/investments/holdings" (fun _req ->
+           Lwt.catch
+             (fun () ->
+               fetch_for_active_items Plaid.get_investment_holdings >>= function
+               | None -> Dream.respond ~status:`Not_Found "Not connected"
+               | Some responses ->
+                 Dream.json
+                   (Yojson.Safe.to_string (merge_holdings responses)))
+             (plaid_error_response "investment holdings"))
+       ; Dream.get "/api/plaid/investments/transactions" (fun req ->
+           let start_date = query_date req "start_date" (get_iso_date 30) in
+           let end_date = query_date req "end_date" (get_iso_date 0) in
+           Lwt.catch
+             (fun () ->
+               fetch_for_active_items (fun access_token ->
+                 Plaid.get_investment_transactions access_token start_date
+                   end_date)
+               >>= function
+               | None -> Dream.respond ~status:`Not_Found "Not connected"
+               | Some responses ->
+                 Dream.json
+                   (Yojson.Safe.to_string
+                      (merge_array_field "investment_transactions" responses)))
+             (plaid_error_response "investment transactions"))
+       ; Dream.get "/api/portfolio/snapshots" (fun _req ->
+           Portfolio.snapshots_json () >|= fun json ->
+           Dream.json (Yojson.Safe.to_string json))
        ; Dream.post "/api/plaid/webhook" plaid_webhook_handler
          (* Path exposed through the Cloudflare tunnel (webhook.salh.xyz/plaid) *)
        ; Dream.post "/plaid" plaid_webhook_handler

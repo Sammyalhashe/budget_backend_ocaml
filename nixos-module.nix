@@ -21,9 +21,9 @@ in
     };
 
     webhookUrl = mkOption {
-      type = types.str;
-      default = "https://webhook.salh.xyz/plaid";
-      description = "Public HTTPS URL Plaid should POST webhooks to.";
+      type = types.nullOr types.str;
+      default = null;
+      description = "Optional public HTTPS URL Plaid should POST webhooks to.";
     };
 
     secretsFile = mkOption {
@@ -49,7 +49,7 @@ in
       PLAID_CLIENT_ID=${config.sops.placeholder.PLAID_CLIENT_ID}
       PLAID_SECRET=${config.sops.placeholder.PLAID_SECRET}
       PORT=${toString cfg.port}
-      PLAID_WEBHOOK_URL=${cfg.webhookUrl}
+      ${lib.optionalString (cfg.webhookUrl != null) "PLAID_WEBHOOK_URL=${cfg.webhookUrl}"}
     '';
 
     networking.firewall.allowedTCPPorts = [ cfg.port ];

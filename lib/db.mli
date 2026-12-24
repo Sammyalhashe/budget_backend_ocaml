@@ -23,6 +23,9 @@ val mark_token_error : string -> unit Lwt.t
 val delete_errored_tokens : unit -> unit Lwt.t
 val get_tokens : unit -> (string * string * string option) list Lwt.t
 
+(** Active linked items, including access tokens, for single-owner aggregation. *)
+val get_active_tokens : unit -> (string * string) list Lwt.t
+
 (** All tokens produced by one link session. A session can add several items,
     so this returns a list. *)
 val get_tokens_by_session : string -> (string * string) list Lwt.t
@@ -66,3 +69,19 @@ type connection_status =
 (** A usable token takes precedence over link-session state, so starting a new
     session does not hide an existing connection. *)
 val get_current_status : unit -> connection_status Lwt.t
+
+(** {1 Daily portfolio snapshots} *)
+
+val save_portfolio_snapshot :
+  snapshot_date:string ->
+  item_id:string ->
+  accounts_json:string ->
+  holdings_json:string ->
+  investment_error:string option ->
+  unit Lwt.t
+
+val has_portfolio_snapshot :
+  snapshot_date:string -> item_id:string -> bool Lwt.t
+
+val get_portfolio_snapshots :
+  unit -> (string * string * string * string * string option) list Lwt.t
