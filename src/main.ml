@@ -32,11 +32,23 @@ let plaid_error_response context exn =
 (* Shared by GET /api/plaid/status and the snapshot the event stream opens
    with, so a front-end that connects late is not left guessing. The access
    token is left out of both: the backend makes the Plaid calls itself. *)
-let status_json = function
+let active_items_json tokens =
+  `List
+    (List.map
+       (fun (item_id, _access_token, updated_at) ->
+         `Assoc
+           [ ("item_id", `String item_id)
+           ; ("updated_at", `String updated_at)
+           ])
+       tokens)
+
+let status_json status tokens =
+  match status with
   | Db.Connected { item_id; updated_at; _ } ->
     `Assoc
       [ ("status", `String "connected")
       ; ("item_id", `String item_id)
+      ; ("items", active_items_json tokens)
       ; ("access_token_present", `Bool true)
       ; ("updated_at", `String updated_at)
       ]
@@ -56,6 +68,10 @@ let status_json = function
       ]
   | Db.Disconnected -> `Assoc [ ("status", `String "disconnected") ]
 
+let current_status_json () =
+  Db.get_current_status () >>= fun status ->
+  Db.get_active_tokens () >|= fun tokens -> status_json status tokens
+
 (* Server-sent events: one frame is "event: <name>", "data: <json>", blank
    line. The TUI reads this with a plain HTTP client, which a WebSocket would
    have required a second protocol implementation for. *)
@@ -67,32 +83,34 @@ let sse_heartbeat_seconds = 15.0
 (* Matches the wait-auth timeout, past which no session is still pending. *)
 let sse_lifetime_seconds = 300.0
 
-let merge_array_field field responses =
-  let open Yojson.Safe.Util in
-  let values =
-    List.concat_map (fun json -> json |> member field |> to_list) responses
-  in
-  `Assoc [ (field, `List values) ]
+(* A bank item answers investment calls with one of these. They are recorded
+   on the response and do not fail the route by themselves. *)
+let investment_expected =
+  [ "PRODUCT_NOT_ENABLED"; "INVALID_PRODUCT"; "NO_INVESTMENT_ACCOUNTS" ]
 
-let merge_holdings responses =
-  let open Yojson.Safe.Util in
-  let fields = [ "accounts"; "holdings"; "securities" ] in
-  `Assoc
-    (List.map
-       (fun field ->
-         ( field
-         , `List
-             (List.concat_map
-                (fun json -> json |> member field |> to_list)
-                responses) ))
-       fields)
-
-let fetch_for_active_items fetch =
+let fetch_for_active_items ~fields ~expected fetch =
   Db.get_active_tokens () >>= function
   | [] -> Lwt.return_none
   | items ->
-    Lwt_list.map_p (fun (_, access_token) -> fetch access_token) items
-    >|= fun responses -> Some responses
+    Lwt_list.map_p
+      (fun (item_id, access_token, _created_at) ->
+        Lwt.catch
+          (fun () -> fetch access_token >|= fun json -> Plaid_aggregate.Ok json)
+          (function
+            | Plaid.Plaid_error { error_code; error_message; _ } ->
+              Lwt.return
+                (Plaid_aggregate.Error
+                   { Plaid_aggregate.item_id; error_code; error_message })
+            | exn -> Lwt.fail exn))
+      items
+    >|= fun results ->
+    Some (Plaid_aggregate.combine ~fields ~expected results)
+
+let respond_aggregate context = function
+  | Plaid_aggregate.Success json -> Dream.json (Yojson.Safe.to_string json)
+  | Plaid_aggregate.Failure json ->
+    Dream.error (fun m -> m "%s: one or more items failed" context);
+    Dream.json ~status:`Bad_Gateway (Yojson.Safe.to_string json)
 
 let query_date req name default =
   match Dream.query req name with
@@ -140,8 +158,8 @@ let event_stream_handler _req =
         (fun () ->
           Lwt.catch
             (fun () ->
-              Db.get_current_status () >>= fun status ->
-              write (sse_frame ~event:"status" (status_json status))
+              current_status_json () >>= fun status ->
+              write (sse_frame ~event:"status" status)
               >>= fun () -> Lwt_stream.iter_s write queue)
             (fun _ -> Lwt.return_unit))
         (fun () ->
@@ -173,6 +191,7 @@ let plaid_webhook_handler req =
 let () =
   let _ = Lwt_main.run (Db.init ()) in
   Portfolio.start_daily_sync ();
+  Wallet_snapshot.start_daily_sync ();
   Dream.run ~interface:"0.0.0.0" ~port
   @@ Dream.logger
   @@ Dream.router
@@ -247,17 +266,16 @@ let () =
            in
            Dream.json (Yojson.Safe.to_string response))
        ; Dream.get "/api/plaid/status" (fun _req ->
-           Db.get_current_status () >>= fun status ->
-           Dream.json (Yojson.Safe.to_string (status_json status)))
+           current_status_json () >>= fun status ->
+           Dream.json (Yojson.Safe.to_string status))
        ; Dream.get "/api/plaid/accounts" (fun _req ->
            Lwt.catch
              (fun () ->
-               fetch_for_active_items Plaid.get_accounts >>= function
+               fetch_for_active_items ~fields:[ "accounts" ] ~expected:[]
+                 Plaid.get_accounts
+               >>= function
                | None -> Dream.respond ~status:`Not_Found "Not connected"
-               | Some responses ->
-                 Dream.json
-                   (Yojson.Safe.to_string
-                      (merge_array_field "accounts" responses)))
+               | Some outcome -> respond_aggregate "get_accounts" outcome)
              (plaid_error_response "get_accounts"))
          (* The POST form takes an access token; this one uses the connection
             the backend already holds, which is all a front-end has. *)
@@ -266,42 +284,65 @@ let () =
            let end_date = query_date req "end_date" (get_iso_date 0) in
            Lwt.catch
              (fun () ->
-               fetch_for_active_items (fun access_token ->
-                 Plaid.get_transactions access_token start_date end_date)
+               fetch_for_active_items ~fields:[ "transactions" ] ~expected:[]
+                 (fun access_token ->
+                   Plaid.get_transactions access_token start_date end_date)
                >>= function
                | None -> Dream.respond ~status:`Not_Found "Not connected"
-               | Some responses ->
-                 Dream.json
-                   (Yojson.Safe.to_string
-                      (merge_array_field "transactions" responses)))
+               | Some outcome -> respond_aggregate "transactions" outcome)
              (plaid_error_response "transactions"))
        ; Dream.get "/api/plaid/investments/holdings" (fun _req ->
            Lwt.catch
              (fun () ->
-               fetch_for_active_items Plaid.get_investment_holdings >>= function
+               fetch_for_active_items
+                 ~fields:[ "accounts"; "holdings"; "securities" ]
+                 ~expected:investment_expected Plaid.get_investment_holdings
+               >>= function
                | None -> Dream.respond ~status:`Not_Found "Not connected"
-               | Some responses ->
-                 Dream.json
-                   (Yojson.Safe.to_string (merge_holdings responses)))
+               | Some outcome ->
+                 respond_aggregate "investment holdings" outcome)
              (plaid_error_response "investment holdings"))
        ; Dream.get "/api/plaid/investments/transactions" (fun req ->
            let start_date = query_date req "start_date" (get_iso_date 30) in
            let end_date = query_date req "end_date" (get_iso_date 0) in
            Lwt.catch
              (fun () ->
-               fetch_for_active_items (fun access_token ->
-                 Plaid.get_investment_transactions access_token start_date
-                   end_date)
+               fetch_for_active_items
+                 ~fields:
+                   [ "investment_transactions"; "securities"; "accounts" ]
+                 ~expected:investment_expected
+                 (fun access_token ->
+                   Plaid.get_investment_transactions access_token start_date
+                     end_date)
                >>= function
                | None -> Dream.respond ~status:`Not_Found "Not connected"
-               | Some responses ->
-                 Dream.json
-                   (Yojson.Safe.to_string
-                      (merge_array_field "investment_transactions" responses)))
+               | Some outcome ->
+                 respond_aggregate "investment transactions" outcome)
              (plaid_error_response "investment transactions"))
        ; Dream.get "/api/portfolio/snapshots" (fun _req ->
-           Portfolio.snapshots_json () >|= fun json ->
+           Portfolio.snapshots_json () >>= fun json ->
            Dream.json (Yojson.Safe.to_string json))
+       ; Dream.get "/api/portfolio/wallet-snapshots" (fun _req ->
+           Wallet_snapshot.snapshots_json () >>= fun json ->
+           Dream.json (Yojson.Safe.to_string json))
+       ; Dream.post "/api/portfolio/wallets" (fun req ->
+           Dream.body req >>= fun body ->
+           Wallet_snapshot.add_address_body body >>= function
+           | Ok network ->
+             Dream.json
+               (Yojson.Safe.to_string
+                  (`Assoc
+                     [ ("status", `String "saved"); ("network", `String network) ]))
+           | Error Wallet_snapshot.Config_unset ->
+             Dream.json ~status:`Service_Unavailable
+               (Yojson.Safe.to_string
+                  (`Assoc [ ("error", `String "WALLET_CONFIG is not set") ]))
+           | Error (Wallet_snapshot.Invalid msg) ->
+             Dream.json ~status:`Bad_Request
+               (Yojson.Safe.to_string (`Assoc [ ("error", `String msg) ]))
+           | Error (Wallet_snapshot.Write_failed msg) ->
+             Dream.json ~status:`Internal_Server_Error
+               (Yojson.Safe.to_string (`Assoc [ ("error", `String msg) ])))
        ; Dream.post "/api/plaid/webhook" plaid_webhook_handler
          (* Path exposed through the Cloudflare tunnel (webhook.salh.xyz/plaid) *)
        ; Dream.post "/plaid" plaid_webhook_handler

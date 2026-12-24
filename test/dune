@@ -3,6 +3,14 @@
  (libraries budget_backend_lib lwt lwt.unix jose digestif base64
    mirage-crypto-ec mirage-crypto-rng.unix))
 
+(tests
+ (names test_wallet_snapshot)
+ (libraries budget_backend_lib wallet_watcher))
+
+(tests
+ (names test_plaid_aggregate)
+ (libraries budget_backend_lib))
+
 (executable
  (name test_plaid_mock)
  (modules test_plaid_mock)

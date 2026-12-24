@@ -23,8 +23,9 @@ val mark_token_error : string -> unit Lwt.t
 val delete_errored_tokens : unit -> unit Lwt.t
 val get_tokens : unit -> (string * string * string option) list Lwt.t
 
-(** Active linked items, including access tokens, for single-owner aggregation. *)
-val get_active_tokens : unit -> (string * string) list Lwt.t
+(** Active linked items as [(item_id, access_token, created_at)], oldest
+    first, for single-owner aggregation. *)
+val get_active_tokens : unit -> (string * string * string) list Lwt.t
 
 (** All tokens produced by one link session. A session can add several items,
     so this returns a list. *)
@@ -85,3 +86,14 @@ val has_portfolio_snapshot :
 
 val get_portfolio_snapshots :
   unit -> (string * string * string * string * string option) list Lwt.t
+
+(** {1 Daily crypto snapshots} *)
+
+val save_wallet_snapshot :
+  snapshot_date:string -> balances_json:string -> unit Lwt.t
+
+val get_wallet_snapshot : string -> string option Lwt.t
+
+val get_wallet_snapshots : unit -> (string * string * string) list Lwt.t
+
+val delete_wallet_snapshot : string -> unit Lwt.t

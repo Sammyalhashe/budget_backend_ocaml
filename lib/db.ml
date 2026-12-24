@@ -44,6 +44,12 @@ let init () =
        created_at TEXT DEFAULT (datetime('now')),
        PRIMARY KEY (snapshot_date, item_id)
      )" in
+  let wallet_snapshots = Caqti_type.(unit ->. unit)
+    "CREATE TABLE IF NOT EXISTS wallet_snapshots (
+       snapshot_date TEXT PRIMARY KEY,
+       balances_json TEXT NOT NULL,
+       created_at TEXT NOT NULL DEFAULT (datetime('now'))
+     )" in
   let migrate = Caqti_type.(unit ->. unit)
     "ALTER TABLE link_sessions ADD COLUMN exchange_status TEXT" in
   Caqti_lwt_unix.Pool.use (fun (module Conn : Caqti_lwt.CONNECTION) ->
@@ -52,7 +58,9 @@ let init () =
       Conn.exec query2 () >>= (function
       | Ok () ->
         Conn.exec migrate () >>= fun _ ->
-        Conn.exec snapshots ()
+        Conn.exec snapshots () >>= (function
+        | Ok () -> Conn.exec wallet_snapshots ()
+        | Error _ as e -> Lwt.return e)
       | Error _ as e -> Lwt.return e)
     | Error _ as e -> Lwt.return e
   ) pool >>= unwrap
@@ -89,8 +97,8 @@ let get_tokens () =
   ) pool >>= unwrap
 
 let get_active_tokens () =
-  let query = Caqti_type.(unit ->* t2 string string)
-    "SELECT item_id, access_token FROM plaid_tokens
+  let query = Caqti_type.(unit ->* t3 string string string)
+    "SELECT item_id, access_token, COALESCE(created_at, '') FROM plaid_tokens
      WHERE access_token != '' AND status = 'active'
      ORDER BY created_at ASC" in
   Caqti_lwt_unix.Pool.use (fun (module Conn : Caqti_lwt.CONNECTION) ->
@@ -249,4 +257,36 @@ let get_portfolio_snapshots () =
        ORDER BY snapshot_date ASC, item_id ASC" in
   Caqti_lwt_unix.Pool.use (fun (module Conn : Caqti_lwt.CONNECTION) ->
     Conn.collect_list query ()
+  ) pool >>= unwrap
+
+let save_wallet_snapshot ~snapshot_date ~balances_json =
+  let query = Caqti_type.(t2 string string ->. unit)
+    "INSERT OR REPLACE INTO wallet_snapshots
+     (snapshot_date, balances_json, created_at)
+     VALUES (?, ?, datetime('now'))" in
+  Caqti_lwt_unix.Pool.use (fun (module Conn : Caqti_lwt.CONNECTION) ->
+    Conn.exec query (snapshot_date, balances_json)
+  ) pool >>= unwrap
+
+let get_wallet_snapshot snapshot_date =
+  let query = Caqti_type.(string ->? string)
+    "SELECT balances_json FROM wallet_snapshots WHERE snapshot_date = ?" in
+  Caqti_lwt_unix.Pool.use (fun (module Conn : Caqti_lwt.CONNECTION) ->
+    Conn.find_opt query snapshot_date
+  ) pool >>= unwrap
+
+let get_wallet_snapshots () =
+  let query = Caqti_type.(unit ->* t3 string string string)
+    "SELECT snapshot_date, balances_json, created_at
+     FROM wallet_snapshots
+     ORDER BY snapshot_date ASC" in
+  Caqti_lwt_unix.Pool.use (fun (module Conn : Caqti_lwt.CONNECTION) ->
+    Conn.collect_list query ()
+  ) pool >>= unwrap
+
+let delete_wallet_snapshot snapshot_date =
+  let query = Caqti_type.(string ->. unit)
+    "DELETE FROM wallet_snapshots WHERE snapshot_date = ?" in
+  Caqti_lwt_unix.Pool.use (fun (module Conn : Caqti_lwt.CONNECTION) ->
+    Conn.exec query snapshot_date
   ) pool >>= unwrap

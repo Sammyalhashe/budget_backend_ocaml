@@ -16,7 +16,12 @@ let capture_item ~snapshot_date ~item_id ~access_token =
       (fun () ->
         Plaid.get_investment_holdings access_token >|= fun holdings ->
         (holdings, None))
-      (fun exn -> Lwt.return (`Null, Some (Printexc.to_string exn)))
+      (function
+        | Plaid.Plaid_error { error_code; _ } as exn ->
+          (match Plaid.classify_holdings_failure error_code with
+           | Finished code -> Lwt.return (`Null, Some code)
+           | Retry -> Lwt.fail exn)
+        | exn -> Lwt.fail exn)
     >>= fun (holdings, investment_error) ->
     Db.save_portfolio_snapshot ~snapshot_date ~item_id
       ~accounts_json:(Yojson.Safe.to_string accounts)
@@ -46,7 +51,7 @@ let sync_all () =
   let date = snapshot_date () in
   Db.get_active_tokens () >>= fun items ->
   Lwt_list.iter_s
-    (fun (item_id, access_token) ->
+    (fun (item_id, access_token, _created_at) ->
       Lwt.catch
         (fun () ->
           capture_item ~snapshot_date:date ~item_id ~access_token)

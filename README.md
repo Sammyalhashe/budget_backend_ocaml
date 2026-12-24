@@ -45,6 +45,10 @@ investment endpoints or webhooks; see `TESTING.md`.
 | `PLAID_WEBHOOK_VERIFY` | on | Set to `false` to accept webhooks without checking their signature. Warns at startup. |
 | `PLAID_ENV` | `sandbox` | Selects the Plaid host. |
 | `PLAID_BASE_URL` | unset | Overrides the Plaid host entirely. For pointing at a local stub. |
+| `WALLET_CONFIG` | unset | Path to a wallet-watcher `config.json`. When unset, crypto sync stays off. |
+| `ZERION_API_KEY` | unset | Optional. With it, EVM wallets include tokens and DeFi positions. |
+| `TAOSTATS_API_KEY` | unset | Optional. Required for Bittensor balances. |
+| `BITCOIND_RPC_URL` | unset | Optional. With `BITCOIND_RPC_USER` and `BITCOIND_RPC_PASSWORD`, reads bitcoin descriptors. |
 
 The SQLite database is `budget.db`, resolved **relative to the working
 directory** — launching from elsewhere silently creates a new empty one.
@@ -62,8 +66,9 @@ directory** — launching from elsewhere silently creates a new empty one.
 ## What works today
 
 - **Bank authentication.** `POST /api/plaid/start-auth` → hosted Link in a
-  browser → access token stored. Link requests both the `transactions` and
-  `investments` products. Completion arrives either by webhook or, after 30s,
+  browser → access token stored. Link requires `transactions`, and requires
+  `investments` when the institution supports them. Completion arrives either
+  by webhook or, after 30s,
   by polling Plaid. See `WEBHOOKS.md`.
 - **Telling the front-end it is authenticated.** Whichever path completes the
   exchange broadcasts the outcome, carrying the link token so a client can tell
@@ -75,10 +80,21 @@ directory** — launching from elsewhere silently creates a new empty one.
 - **Reading linked data.** Account and bank-transaction routes aggregate all
   active linked items. Investment holdings and investment transactions are
   available at `/api/plaid/investments/holdings` and
-  `/api/plaid/investments/transactions`.
+  `/api/plaid/investments/transactions`. The TUI keys are `h` for holdings,
+  `i` for investment transactions, `c` for crypto balances, and `s` for
+  portfolio snapshots.
 - **Daily history.** Account and investment-holdings snapshots are saved once
   per UTC day (including on first connection) and exposed at
   `GET /api/portfolio/snapshots`. The stored access token stays on the backend.
+- **Crypto balances.** When `WALLET_CONFIG` points at a wallet-watcher config
+  file, balances are fetched once per UTC day and exposed at
+  `GET /api/portfolio/wallet-snapshots`. A complete day is kept until the next
+  UTC date. A partial fetch is replaced on the next sync. The TUI key `w`
+  asks for a label, network, and address and posts them to
+  `POST /api/portfolio/wallets`, which adds that mapping to the config file.
+  The file has to be writable. Saving drops today's snapshot and starts a new
+  fetch. Zerion, Taostats, and bitcoind are optional and change which
+  positions appear.
 - **Verified webhooks.** Plaid's ES256 signature is checked against the raw
   request body, on by default. See `WEBHOOKS.md`.
 
@@ -91,8 +107,8 @@ directory** — launching from elsewhere silently creates a new empty one.
   from the first successful daily sync; they do not backfill prior history.
 - The app is single-owner and has no user authentication or item-management
   UI. `/api/plaid/status` reports the latest connection.
-- Plaid access tokens are stored unencrypted in SQLite. Crypto wallets are not
-  integrated here.
+- Plaid access tokens are stored unencrypted in SQLite. Wallet addresses live
+  in the `WALLET_CONFIG` file, not in this database.
 
 Further reading: `WEBHOOKS.md` (auth flow and webhook handling), `TESTING.md`
 (manual endpoint exercises), `AGENTS.md` (code style and conventions).

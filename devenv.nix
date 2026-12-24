@@ -9,6 +9,7 @@
     cohttp-lwt-unix
     lwt_ppx
     jose
+    wallet_watcher
     caqti
     caqti-lwt
     caqti-driver-sqlite3

@@ -57,14 +57,18 @@ http get http://localhost:5000/api/plaid/wait-auth?link_token=<LINK_TOKEN>
 ```
 
 ### Check auth status
-Returns the current state and `item_id` (if connected). The access token stays on the server.
+Returns the current state. A connected response includes `item_id` for the
+newest item and `items` for every active item. The access token stays on the
+server.
 
 ```nushell
 http get http://localhost:5000/api/plaid/status
 ```
 
 ### Fetch accounts and transactions
-Uses the stored access token. Transactions default to the last 30 days.
+Uses the stored access token. Transactions default to the last 30 days. The
+routes merge every active item. A failed item is listed in `item_errors`. The
+response is 502 only when every item fails.
 
 ```nushell
 http get http://localhost:5000/api/plaid/accounts
@@ -77,10 +81,18 @@ http get "http://localhost:5000/api/plaid/transactions?start_date=2024-01-01&end
 ```
 
 ### Fetch investment data and snapshots
-New Link sessions request Plaid's `investments` product in addition to
-`transactions`. Investment holdings and transactions are read live; daily
-account/holdings snapshots are stored in SQLite and start accumulating after
-the first sync.
+
+New Link sessions require `transactions`, and require `investments` when the
+institution supports them. Holdings and investment transactions are read live.
+A bank item with no investments product is left out of those arrays and listed
+in `item_errors`, and that response stays successful. Daily account and
+holdings snapshots are stored in SQLite. Transaction fetches walk pages of 500
+and stop after a short page, a reached total, or 20 pages.
+
+A snapshot row means that UTC day is finished for the item. `investment_error`
+is set when the item has no investments product or no investment accounts. A
+retryable holdings failure, such as `PRODUCT_NOT_READY`, does not write the
+row. Items linked earlier keep the products they were created with.
 
 ```nushell
 http get http://localhost:5000/api/plaid/investments/holdings
@@ -88,9 +100,37 @@ http get http://localhost:5000/api/plaid/investments/transactions
 http get http://localhost:5000/api/portfolio/snapshots
 ```
 
-Investment data may be unavailable for an item linked before the `investments`
-product was enabled. Snapshot records expose `investment_error` for that item;
-connect an item through a new Link session that requests investments.
+### Crypto balances
+Point `WALLET_CONFIG` at a wallet-watcher `config.json` before starting the
+server. The server fetches those wallets once per UTC day. A complete snapshot
+is kept until the next UTC date; a partial one is replaced on the next start
+or midnight run. Zerion, Taostats, and bitcoind credentials are optional and
+only change which positions the library returns.
+
+```nushell
+$env.WALLET_CONFIG = "/path/to/config.json"
+http get http://localhost:5000/api/portfolio/wallet-snapshots
+```
+
+With `WALLET_CONFIG` unset the route returns `[]`, and adding a wallet
+responds with `503` and `WALLET_CONFIG is not set`.
+
+The TUI key `w` (from the idle screen or the accounts screen) prompts for a
+label, a network, and an address, then posts them. The same call from curl:
+
+```nushell
+http post http://localhost:5000/api/portfolio/wallets {
+  label: "Cold"
+  network: "bitcoin"
+  address: "bc1q..."
+}
+```
+
+Networks are `bitcoin`, `ethereum`, `base`, `avalanche`, `solana`, `sui`,
+`zcash`, and `bittensor`. An existing label gains the new network; the same
+network on that label replaces the address. The config file must be writable
+by the server. A saved wallet drops today's snapshot so the background sync
+fetches it. That fetch can take a while and is not part of the POST.
 
 ### Local Plaid API mock
 For a credential-free check of the Plaid client’s Link-token creation, public

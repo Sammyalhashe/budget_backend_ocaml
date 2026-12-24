@@ -6,3 +6,10 @@ inputs:
     url: git+ssh://git@github.com/cachix/devenv
   git-hooks:
     url: git+ssh://git@github.com/cachix/git-hooks.nix
+  wallet-watcher:
+    url: git+ssh://git@github.com/Sammyalhashe/wallet-watcher
+    inputs:
+      nixpkgs:
+        follows: nixpkgs
+    overlays:
+      - default

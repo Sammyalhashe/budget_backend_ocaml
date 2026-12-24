@@ -18,7 +18,7 @@ type auth_result = {
 (* What the backend knows about the current connection, as reported by
    /api/plaid/status and by the snapshot the event stream opens with. *)
 type connection =
-  | Connected of { item_id : string }
+  | Connected of { item_id : string; item_ids : string list }
   | Pending of { link_token : string }
   | Auth_failed of { link_token : string }
   | Disconnected
@@ -30,6 +30,61 @@ type account = {
   subtype : string option;
   balance : float option;
   currency : string option;
+}
+
+type accounts_page = {
+  accounts : account list;
+  unreadable_items : int;
+}
+
+type holding = {
+  name : string;
+  ticker : string option;
+  quantity : float;
+  value : float option;
+  currency : string option;
+}
+
+type holdings_page = {
+  holdings : holding list;
+  unreadable_items : int;
+}
+
+type investment_transaction = {
+  date : string;
+  name : string;
+  ticker : string option;
+  amount : float;
+  currency : string option;
+}
+
+type investment_page = {
+  transactions : investment_transaction list;
+  unreadable_items : int;
+}
+
+type portfolio_snapshot = {
+  snapshot_date : string;
+  item_id : string;
+  account_count : int;
+  holding_count : int;
+  investment_error : string option;
+}
+
+type crypto_position = {
+  wallet : string;
+  network : string;
+  asset : string;
+  amount : float;
+  usd : float option;
+}
+
+type crypto_snapshot = {
+  snapshot_date : string;
+  total_usd : float option;
+  partial : bool;
+  positions : crypto_position list;
+  failure_count : int;
 }
 
 type transaction = {
@@ -46,6 +101,7 @@ type error =
   | Parse_error of string
   | Auth_rejected of string
   | Not_connected
+  | Message of string
 
 let error_to_string = function
   | Connection_refused -> "Connection refused - is the backend running?"
@@ -54,6 +110,7 @@ let error_to_string = function
   | Parse_error msg -> Printf.sprintf "Parse error: %s" msg
   | Auth_rejected msg -> msg
   | Not_connected -> "No bank account is connected yet"
+  | Message msg -> msg
 
 let catch_request f =
   Lwt.catch f (function
@@ -65,6 +122,15 @@ let http_post path =
   let uri = Uri.of_string (base_url ^ path) in
   let body = Cohttp_lwt.Body.of_string "" in
   Cohttp_lwt_unix.Client.post ~body uri >>= fun (resp, body) ->
+  let status = Cohttp.Response.status resp |> Cohttp.Code.code_of_status in
+  Cohttp_lwt.Body.to_string body >>= fun body_str ->
+  Lwt.return (status, body_str)
+
+let http_post_json path payload =
+  let uri = Uri.of_string (base_url ^ path) in
+  let headers = Cohttp.Header.init_with "content-type" "application/json" in
+  let body = Cohttp_lwt.Body.of_string payload in
+  Cohttp_lwt_unix.Client.post ~headers ~body uri >>= fun (resp, body) ->
   let status = Cohttp.Response.status resp |> Cohttp.Code.code_of_status in
   Cohttp_lwt.Body.to_string body >>= fun body_str ->
   Lwt.return (status, body_str)
@@ -108,11 +174,27 @@ let wait_auth ~link_token =
              item_id = string_field json "item_id";
            }))
 
+let item_ids_of_json json item_id =
+  let open Yojson.Safe.Util in
+  let from_items =
+    match json |> member "items" with
+    | `List rows ->
+      List.filter_map
+        (fun row ->
+          match row |> member "item_id" with `String id -> Some id | _ -> None)
+        rows
+    | _ -> []
+  in
+  match from_items with
+  | [] when item_id <> "" -> [ item_id ]
+  | ids -> ids
+
 let connection_of_json json =
   let field = string_field json in
   match field "status" with
   | "connected" ->
-    Connected { item_id = field "item_id" }
+    let item_id = field "item_id" in
+    Connected { item_id; item_ids = item_ids_of_json json item_id }
   | "pending" -> Pending { link_token = field "link_token" }
   | "error" -> Auth_failed { link_token = field "link_token" }
   | _ -> Disconnected
@@ -152,7 +234,11 @@ let account_of_json json =
 let accounts () =
   fetch_json "/api/plaid/accounts" ~parse:(fun json ->
     let open Yojson.Safe.Util in
-    json |> member "accounts" |> to_list |> List.map account_of_json)
+    let accounts = json |> member "accounts" |> to_list |> List.map account_of_json in
+    let unreadable_items =
+      match json |> member "item_errors" with `List errors -> List.length errors | _ -> 0
+    in
+    { accounts; unreadable_items })
 
 let transaction_of_json json =
   let open Yojson.Safe.Util in
@@ -170,6 +256,28 @@ let transaction_of_json json =
     currency = json |> member "iso_currency_code" |> to_string_option;
   }
 
+let error_message body =
+  try
+    let json = Yojson.Safe.from_string body in
+    match Yojson.Safe.Util.(json |> member "error" |> to_string_option) with
+    | Some msg -> msg
+    | None -> Printf.sprintf "request failed: %s" body
+  with _ -> Printf.sprintf "request failed: %s" body
+
+let add_wallet ~label ~network ~address =
+  let payload =
+    Yojson.Safe.to_string
+      (`Assoc
+        [ ("label", `String label)
+        ; ("network", `String network)
+        ; ("address", `String address)
+        ])
+  in
+  catch_request (fun () ->
+    http_post_json "/api/portfolio/wallets" payload >>= fun (status, body) ->
+    if status = 200 then Lwt.return (Ok ())
+    else Lwt.return (Error (Message (error_message body))))
+
 let transactions ?(days = 30) () =
   let path =
     Printf.sprintf "/api/plaid/transactions?start_date=%s"
@@ -181,6 +289,137 @@ let transactions ?(days = 30) () =
   fetch_json path ~parse:(fun json ->
     let open Yojson.Safe.Util in
     json |> member "transactions" |> to_list |> List.map transaction_of_json)
+
+let list_or_empty = function `List items -> items | _ -> []
+
+let field_list json name =
+  list_or_empty (Yojson.Safe.Util.member name json)
+
+(* Plaid sends whole numbers as ints and fractional ones as floats. *)
+let float_or_int json name =
+  match Yojson.Safe.Util.member name json with
+  | `Float value -> Some value
+  | `Int value -> Some (float_of_int value)
+  | _ -> None
+
+let non_empty json name =
+  match Yojson.Safe.Util.(json |> member name |> to_string_option) with
+  | Some value when value <> "" -> Some value
+  | _ -> None
+
+let unreadable_count json =
+  match Yojson.Safe.Util.member "item_errors" json with
+  | `List errors -> List.length errors
+  | _ -> 0
+
+let security_index json =
+  List.filter_map
+    (fun security ->
+      match non_empty security "security_id" with
+      | Some id -> Some (id, security)
+      | None -> None)
+    (field_list json "securities")
+
+let find_security securities json =
+  match non_empty json "security_id" with
+  | None -> (None, None)
+  | Some id -> (Some id, List.assoc_opt id securities)
+
+let ticker_of = function
+  | Some security -> non_empty security "ticker_symbol"
+  | None -> None
+
+let holding_name security security_id =
+  let from_security =
+    match security with Some row -> non_empty row "name" | None -> None
+  in
+  match from_security with
+  | Some name -> name
+  | None -> Option.value security_id ~default:"(unknown)"
+
+let holding_of_json securities json =
+  let open Yojson.Safe.Util in
+  let security_id, security = find_security securities json in
+  {
+    name = holding_name security security_id;
+    ticker = ticker_of security;
+    quantity = float_or_int json "quantity" |> Option.value ~default:0.0;
+    value = float_or_int json "institution_value";
+    currency = json |> member "iso_currency_code" |> to_string_option;
+  }
+
+let holdings () =
+  fetch_json "/api/plaid/investments/holdings" ~parse:(fun json ->
+    let securities = security_index json in
+    let holdings =
+      field_list json "holdings" |> List.map (holding_of_json securities)
+    in
+    { holdings; unreadable_items = unreadable_count json })
+
+let investment_transaction_of_json securities json =
+  let open Yojson.Safe.Util in
+  let _, security = find_security securities json in
+  {
+    date = string_field json "date";
+    name = Option.value (non_empty json "name") ~default:"(unknown)";
+    ticker = ticker_of security;
+    amount = float_or_int json "amount" |> Option.value ~default:0.0;
+    currency = json |> member "iso_currency_code" |> to_string_option;
+  }
+
+let investment_transactions () =
+  fetch_json "/api/plaid/investments/transactions" ~parse:(fun json ->
+    let securities = security_index json in
+    let transactions =
+      field_list json "investment_transactions"
+      |> List.map (investment_transaction_of_json securities)
+    in
+    { transactions; unreadable_items = unreadable_count json })
+
+let portfolio_snapshot_of_json json =
+  let accounts = Yojson.Safe.Util.member "accounts" json in
+  let holdings = Yojson.Safe.Util.member "holdings" json in
+  {
+    snapshot_date = string_field json "snapshot_date";
+    item_id = string_field json "item_id";
+    account_count = List.length (field_list accounts "accounts");
+    holding_count = List.length (field_list holdings "holdings");
+    investment_error =
+      (match Yojson.Safe.Util.member "investment_error" json with
+       | `String error -> Some error
+       | _ -> None);
+  }
+
+let portfolio_snapshots () =
+  fetch_json "/api/portfolio/snapshots" ~parse:(fun json ->
+    list_or_empty json |> List.map portfolio_snapshot_of_json)
+
+let crypto_position_of_json json =
+  {
+    wallet = string_field json "wallet";
+    network = string_field json "network";
+    asset = string_field json "asset";
+    amount = float_or_int json "amount" |> Option.value ~default:0.0;
+    usd = float_or_int json "usd";
+  }
+
+let crypto_snapshot_of_json json =
+  let balances = Yojson.Safe.Util.member "balances" json in
+  {
+    snapshot_date = string_field json "snapshot_date";
+    total_usd = float_or_int balances "total_usd";
+    partial =
+      (match Yojson.Safe.Util.member "total_is_partial" balances with
+       | `Bool value -> value
+       | _ -> false);
+    positions =
+      field_list balances "positions" |> List.map crypto_position_of_json;
+    failure_count = List.length (field_list balances "failures");
+  }
+
+let wallet_snapshots () =
+  fetch_json "/api/portfolio/wallet-snapshots" ~parse:(fun json ->
+    list_or_empty json |> List.map crypto_snapshot_of_json)
 
 (* The event stream (SSE).
 

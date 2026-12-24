@@ -4,18 +4,24 @@
   inputs = {
     nixpkgs.url = "github:nixos/nixpkgs/nixpkgs-unstable";
     flake-utils.url = "github:numtide/flake-utils";
+    wallet-watcher = {
+      url = "github:Sammyalhashe/wallet-watcher";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
   };
 
   outputs =
-    {
-      self,
-      nixpkgs,
-      flake-utils,
-    }:
+    { self, nixpkgs, flake-utils, ... }@inputs:
+    let
+      walletWatcher = inputs."wallet-watcher";
+    in
     flake-utils.lib.eachDefaultSystem (
       system:
       let
-        pkgs = import nixpkgs { inherit system; };
+        pkgs = import nixpkgs {
+          inherit system;
+          overlays = [ walletWatcher.overlays.default ];
+        };
       in
       {
         packages.default = pkgs.stdenv.mkDerivation {
@@ -32,6 +38,7 @@
               cohttp-lwt-unix
               lwt_ppx
               jose
+              wallet_watcher
               caqti
               caqti-lwt
               caqti-driver-sqlite3
@@ -49,5 +56,12 @@
           '';
         };
       }
-    );
+    )
+    // {
+      nixosModules.default = { pkgs, ... }: {
+        imports = [ ./nixos-module.nix ];
+        services.budget-backend.package =
+          self.packages.${pkgs.stdenv.hostPlatform.system}.default;
+      };
+    };
 }
