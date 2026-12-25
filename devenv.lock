@@ -417,11 +417,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1795227550,
-        "narHash": "sha256-jtguZ/GxNUmJF7qETP9+17woqr9pde0SQWz3+m8T3QA=",
+        "lastModified": 1798173007,
+        "narHash": "sha256-knQZwNLXmXccOpmO1Lf1LKETc8K0GsJ7NftdVX8XZ6A=",
         "ref": "refs/heads/main",
-        "rev": "ac8378f69bb489391bb5d1c128ba1bb60d22b799",
-        "revCount": 12,
+        "rev": "13172bd3ede4e614dc071169d27cf1131d898a78",
+        "revCount": 13,
         "type": "git",
         "url": "ssh://git@github.com/Sammyalhashe/wallet-watcher"
       },
